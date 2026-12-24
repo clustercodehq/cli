@@ -1,6 +1,7 @@
 # @clustercode/cli
 
-CLI to set up, authenticate, and run ClusterCode workers.
+CLI to set up, authenticate, and run ClusterCode workers, and to install the
+ClusterCode plugin for Claude Code.
 
 ## Install
 
@@ -319,6 +320,28 @@ a recognised `diskpart` error message after an exit code of 0), when the
 machine does not start again, when it needs to ask but has no terminal (pass
 `--yes`), and on any other platform. Pressing Ctrl+C does not abandon a
 compact half-way: the command carries on to the restart and reports the result.
+
+### `clustercode plugin install`
+
+Install the ClusterCode plugin in [Claude Code](https://code.claude.com/docs/en/setup)
+on this computer, for all your projects. With it you can set up projects, start
+runs and answer gates from Claude Code.
+
+```bash
+clustercode plugin install
+```
+
+Then restart Claude Code and tell it "log in to ClusterCode".
+
+Run the command again to update the plugin: Claude Code does not update it by
+itself unless you turn on auto-update for the `clustercode` marketplace under
+`/plugin`. An installation that came from another source is moved to the
+published one.
+
+Claude Code must be installed already. The command drives Claude Code's own
+`claude plugin` commands and exits non-zero when one of them fails, with the
+reason. The plugin is a zip in the public `clustercodehq/dist` releases, and
+Claude Code checks its SHA-256 before it installs it.
 
 ## Configuration files
 
