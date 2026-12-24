@@ -12,6 +12,7 @@ import {
   DOCKER_GROUP_PENDING,
   type CheckResult,
 } from '../lib/checks.js';
+import { resourceLimitsHint } from '../lib/resource-limits.js';
 import {
   checkRuntimeMemory,
   detectMachineProvider,
@@ -595,6 +596,8 @@ function remediationHint(check: CheckResult, preferredEngine?: EngineName): stri
       // Nothing installed. Honour an explicit --engine so the last thing on
       // screen is not instructions for the engine the user declined.
       return getInstallInstructions(preferredEngine).manual;
+    case 'resource-limits':
+      return resourceLimitsHint(process.platform);
     case 'orchestrator':
       return 'Check the orchestrator URL:\n  clustercode config set orchestrator-url <url>';
     default:
@@ -1531,6 +1534,12 @@ async function runOnboardInner(opts: OnboardOptions = {}): Promise<OnboardOutcom
   if (failures.some((f) => f.name === 'container-runtime')) {
     clack.log.step('Container runtime not available');
     await fixContainerRuntime(opts.memory, opts.engine);
+  }
+
+  // Never fixed here: it takes a new Podman machine, and the current one holds
+  // the user's images and volumes. The closing report prints the steps.
+  if (failures.some((f) => f.name === 'resource-limits')) {
+    clack.log.step('Podman cannot apply memory limits — steps to fix it are at the end');
   }
 
   // Fix: orchestrator connectivity

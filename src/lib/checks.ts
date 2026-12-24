@@ -14,6 +14,7 @@ import { checkVhdxBloat } from './vhdx.js';
 import { augmentPathWithKnownEngineDirs, resolveExecutable } from './env-path.js';
 import { checkRuntimeMemory, probeRuntime } from './runtime-memory.js';
 import { checkHostMemory } from './host-memory.js';
+import { checkResourceLimits } from './resource-limits.js';
 
 export { checkRuntimeMemory, checkHostMemory };
 
@@ -434,6 +435,8 @@ export async function runAllChecks(): Promise<CheckResult[]> {
 
   results.push(
     containerRuntime,
+    // A runtime that answers but cannot apply a memory limit starts no DevBox.
+    ...[checkResourceLimits(containerRuntime)].filter((r): r is CheckResult => r !== null),
     checkRuntimeMemory(containerRuntime, runtimeProbe),
     // Immediately after it, deliberately: one line says what the runtime was
     // promised and the next says what the host actually has left. Whether the

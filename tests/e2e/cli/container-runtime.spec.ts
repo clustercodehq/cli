@@ -34,8 +34,10 @@ afterEach(() => {
  * asks `podman info` instead — a stub that answered only `machine list` reported
  * "not running" there no matter what, which is why these tests failed on Linux.
  * Tying both to the same flag keeps each case meaningful on every platform.
+ *
+ * `controllers` is what `info` prints for the cgroup controllers, e.g. `[]`.
  */
-function createPodmanStub(opts: { version: string; machineOutput: string }): void {
+function createPodmanStub(opts: { version: string; machineOutput: string; controllers?: string }): void {
   const healthy = opts.machineOutput.split('\n').some((l) => l.trim() === 'true');
   if (isWin) {
     // Write the machine output to a file so we can `type` it (avoids echo newline issues)
@@ -54,6 +56,9 @@ function createPodmanStub(opts: { version: string; machineOutput: string }): voi
       `  type "${machineFile}"`,
       '  exit /b 0',
       ')',
+      ...(opts.controllers !== undefined
+        ? ['echo %* | findstr /C:"CgroupControllers" >nul 2>&1 && (', `  echo ${opts.controllers}`, '  exit /b 0', ')']
+        : []),
       // `info` reports daemon health — the signal used where there is no VM.
       'echo %* | findstr /C:"info" >nul 2>&1 && (',
       `  echo host: podman ${opts.version}`,
@@ -68,6 +73,7 @@ function createPodmanStub(opts: { version: string; machineOutput: string }): voi
       'case "$*" in',
       `  *--version*) echo "podman version ${opts.version}"; exit 0 ;;`,
       `  *machine\\ list*) printf '%s\\n' ${opts.machineOutput.split('\n').map((l) => `'${l}'`).join(' ')}; exit 0 ;;`,
+      ...(opts.controllers !== undefined ? [`  *CgroupControllers*) echo '${opts.controllers}'; exit 0 ;;`] : []),
       `  *info*) echo "host: podman ${opts.version}"; exit ${healthy ? 0 : 1} ;;`,
       '  *) exit 1 ;;',
       'esac',
@@ -190,6 +196,24 @@ describe('container-runtime check', () => {
     const { checks } = runDoctor();
     assert.equal(checks['container-runtime'].status, 'pass');
     assert.match(checks['container-runtime'].detail, /podman v5\.8\.1/);
+  });
+
+  it('fails a running Podman that cannot apply memory limits', () => {
+    seedConfigs();
+    createPodmanStub({ version: '5.8.1', machineOutput: 'true', controllers: '[]' });
+
+    const { checks } = runDoctor();
+    assert.equal(checks['container-runtime'].status, 'pass');
+    assert.equal(checks['resource-limits'].status, 'fail');
+  });
+
+  it('passes a Podman with every controller, and only warns when it cannot tell', () => {
+    seedConfigs();
+    createPodmanStub({ version: '5.8.1', machineOutput: 'true', controllers: '[cpu io memory pids]' });
+    assert.equal(runDoctor().checks['resource-limits'].status, 'pass');
+
+    createPodmanStub({ version: '5.8.1', machineOutput: 'true' });
+    assert.equal(runDoctor().checks['resource-limits'].status, 'warn');
   });
 
   it('reports fail when podman machine is not running', () => {
