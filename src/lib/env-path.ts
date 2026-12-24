@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 /**
@@ -112,6 +113,12 @@ export function augmentPathWithKnownEngineDirs(force = false): boolean {
     ENGINE_EXECUTABLES.some((exe) => existsSync(join(dir, exe))),
   );
   return dirs.length > 0 && appendToProcessPath(dirs);
+}
+
+/** Add the folder that Claude Code's own installer uses, on every platform, to this process's PATH. */
+export function augmentPathWithClaudeDir(): void {
+  const dir = join(homedir(), '.local', 'bin');
+  if (existsSync(dir)) appendToProcessPath([dir]);
 }
 
 const REGISTRY_PATH_KEYS: ReadonlyArray<readonly [string, string]> = [

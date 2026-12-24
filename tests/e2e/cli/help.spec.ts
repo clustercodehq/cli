@@ -31,6 +31,7 @@ describe('CLI', () => {
     assert.match(output, /status/);
     // Anchored: "machine" also appears in the worker command's description.
     assert.match(output, /^\s+machine\b/m);
+    assert.match(output, /^\s+plugin\b/m);
   });
 
   it('--help does not show removed start command', () => {
