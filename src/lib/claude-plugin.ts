@@ -30,10 +30,16 @@ export const runClaude: RunClaude = (args) =>
     ? runProcess('cmd', ['/d', '/c', 'claude', ...args], COMMAND_TIMEOUT_MS)
     : runProcess('claude', args, COMMAND_TIMEOUT_MS);
 
+export type InstallFailure =
+  | { ok: false; reason: 'no-claude' | 'not-loaded'; output: string; previous?: PreviousInstall }
+  | { ok: false; reason: 'command-failed'; command: string; output: string; previous?: PreviousInstall };
+
 export type InstallResult =
-  | { ok: true; version: string; previous: string | null; enabled: boolean }
-  | { ok: false; reason: 'no-claude' | 'not-loaded'; output: string }
-  | { ok: false; reason: 'command-failed'; command: string; output: string };
+  | { ok: true; version: string; previous: string | null; moved: boolean; enabled: boolean }
+  | InstallFailure;
+
+/** What became of an installation that had to be removed before a failure. Absent when nothing was removed. */
+type PreviousInstall = 'restored' | 'lost';
 
 interface PluginEntry {
   id: string;
@@ -45,13 +51,15 @@ interface PluginEntry {
 
 interface MarketplaceEntry {
   name: string;
-  /** Absent for a local folder. */
+  // Which one is there depends on the kind of source
   url?: string;
+  repo?: string;
+  path?: string;
 }
 
-class CommandFailed extends Error {
-  constructor(readonly command: string, readonly output: string) {
-    super(command);
+class InstallError extends Error {
+  constructor(readonly failure: InstallFailure) {
+    super(failure.reason);
   }
 }
 
@@ -63,10 +71,8 @@ export async function installClaudePlugin(
   const claude = async (...args: string[]): Promise<ProcessResult> => {
     const result = await run(args);
     if (result.code !== 0) {
-      throw new CommandFailed(
-        `claude ${args.join(' ')}`,
-        result.timedOut ? `${result.output}\nIt did not finish in time.`.trim() : result.output.trim(),
-      );
+      const output = result.timedOut ? `${result.output}\nIt did not finish in time.` : result.output;
+      throw new InstallError({ ok: false, reason: 'command-failed', command: `claude ${args.join(' ')}`, output: output.trim() });
     }
     return result;
   };
@@ -78,36 +84,50 @@ export async function installClaudePlugin(
     } catch {
       // Reported below, like any other answer that is not a list
     }
-    throw new CommandFailed(`claude ${args.join(' ')} --json`, stdout.trim());
+    throw new InstallError({ ok: false, reason: 'command-failed', command: `claude ${args.join(' ')} --json`, output: stdout.trim() });
   };
   const installed = async (): Promise<PluginEntry | undefined> =>
     (await list<PluginEntry>('plugin', 'list')).find((p) => p.id === PLUGIN_ID && p.scope === 'user');
+  const addAndInstall = async (source: string, action: 'install' | 'update' | null, enabled: boolean): Promise<void> => {
+    // Adding a known marketplace does nothing, and does not fetch the newest
+    // index either, so that is a step of its own.
+    await claude('plugin', 'marketplace', 'add', source);
+    await claude('plugin', 'marketplace', 'update', MARKETPLACE);
+    if (action) await claude('plugin', action, PLUGIN_ID, '--scope', 'user');
+    // A new installation is always turned on
+    if (action === 'install' && !enabled) await claude('plugin', 'disable', PLUGIN_ID, '--scope', 'user');
+  };
 
   const version = await run(['--version']);
   if (version.code !== 0) return { ok: false, reason: 'no-claude', output: version.output.trim() };
 
+  let restore: (() => Promise<void>) | null = null;
   try {
     const before = await installed();
     const known = (await list<MarketplaceEntry>('plugin', 'marketplace', 'list')).find((m) => m.name === MARKETPLACE);
-    const moving = known !== undefined && known.url !== indexUrl;
-    // Claude Code refuses to change a marketplace's source. Removing it also
-    // uninstalls the plugin, so that one is installed again below.
-    if (moving) await claude('plugin', 'marketplace', 'remove', MARKETPLACE, '--scope', 'user');
-    // Adding a known marketplace does nothing, and does not fetch the newest
-    // index either, so that is a step of its own.
-    await claude('plugin', 'marketplace', 'add', indexUrl);
-    await claude('plugin', 'marketplace', 'update', MARKETPLACE);
-    await claude('plugin', before && !moving ? 'update' : 'install', PLUGIN_ID, '--scope', 'user');
+    const moved = known !== undefined && known.url !== indexUrl;
+    const enabled = before?.enabled ?? true;
+    if (moved) {
+      // Claude Code refuses to change a marketplace's source. Removing it also
+      // uninstalls the plugin, so a failure from here on puts the old one back.
+      const source = known.url ?? known.repo ?? known.path ?? '';
+      await claude('plugin', 'marketplace', 'remove', MARKETPLACE);
+      restore = async () => {
+        await run(['plugin', 'marketplace', 'remove', MARKETPLACE]);
+        await addAndInstall(source, before ? 'install' : null, enabled);
+      };
+    }
+    await addAndInstall(indexUrl, before && !moved ? 'update' : 'install', enabled);
 
     const after = await installed();
     if (!after || after.errors?.length) {
-      return { ok: false, reason: 'not-loaded', output: after?.errors?.join('\n') ?? '' };
+      throw new InstallError({ ok: false, reason: 'not-loaded', output: after?.errors?.join('\n') ?? '' });
     }
-    return { ok: true, version: after.version, previous: before?.version ?? null, enabled: after.enabled };
+    return { ok: true, version: after.version, previous: before?.version ?? null, moved, enabled: after.enabled };
   } catch (err) {
-    if (err instanceof CommandFailed) {
-      return { ok: false, reason: 'command-failed', command: err.command, output: err.output };
-    }
-    throw err;
+    if (!(err instanceof InstallError)) throw err;
+    if (!restore) return err.failure;
+    const previous = await restore().then(() => 'restored' as const, () => 'lost' as const);
+    return { ...err.failure, previous };
   }
 }

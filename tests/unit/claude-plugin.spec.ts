@@ -32,7 +32,7 @@ function fakeClaude(
 describe('installClaudePlugin', () => {
   it('installs for the user when the plugin is not there', async () => {
     const { run, calls } = fakeClaude([[], [entry('1.2.0')]], undefined, []);
-    assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: null, enabled: true });
+    assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: null, moved: false, enabled: true });
     assert.deepEqual(calls, [
       '--version',
       'plugin list --json',
@@ -46,28 +46,62 @@ describe('installClaudePlugin', () => {
 
   it('updates an existing installation instead of installing again', async () => {
     const { run, calls } = fakeClaude([[entry('1.1.0')], [entry('1.2.0')]]);
-    assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: '1.1.0', enabled: true });
+    assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: '1.1.0', moved: false, enabled: true });
     assert.ok(calls.includes(`plugin update ${ID} --scope user`), 'the update ran');
     assert.ok(!calls.some((c) => c.startsWith('plugin install')), 'no second install ran');
     assert.ok(!calls.some((c) => c.includes('remove')), 'nothing was removed');
   });
 
-  for (const [name, old] of [
-    ['a git repository', { name: 'clustercode', source: 'git', url: 'https://example.com/plugin.git' }],
-    ['a local folder', { name: 'clustercode', source: 'directory', path: '/src/plugin' }],
-  ] as const) {
+  const oldSources = [
+    ['a git repository', { name: 'clustercode', source: 'git', url: 'https://example.com/plugin.git' }, 'https://example.com/plugin.git'],
+    ['a GitHub repository', { name: 'clustercode', source: 'github', repo: 'someone/plugin' }, 'someone/plugin'],
+    ['a local folder', { name: 'clustercode', source: 'directory', path: '/src/plugin' }, '/src/plugin'],
+  ] as const;
+  const other = { name: 'other', source: 'git', url: 'https://example.com/other.git' };
+
+  for (const [name, old, source] of oldSources) {
     it(`moves an installation that came from ${name}`, async () => {
-      const other = { name: 'other', source: 'git', url: 'https://example.com/other.git' };
-      const { run, calls } = fakeClaude([[entry('1.1.0')], [entry('1.2.0')]], undefined, [other, old]);
-      assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: '1.1.0', enabled: true });
+      const { run, calls } = fakeClaude([[entry('1.2.0')], [entry('1.2.0')]], undefined, [other, old]);
+      assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: '1.2.0', moved: true, enabled: true });
       assert.deepEqual(calls.slice(3, 7), [
-        'plugin marketplace remove clustercode --scope user',
+        'plugin marketplace remove clustercode',
         `plugin marketplace add ${PLUGIN_INDEX_URL}`,
         'plugin marketplace update clustercode',
         `plugin install ${ID} --scope user`,
       ]);
     });
+
+    it(`puts back an installation from ${name} when the move fails`, async () => {
+      const { run, calls } = fakeClaude([[entry('1.1.0')]], { match: `plugin marketplace add ${PLUGIN_INDEX_URL}`, output: '404' }, [old]);
+      const result = await installClaudePlugin(run);
+      assert.ok(!result.ok && result.previous === 'restored', JSON.stringify(result));
+      assert.equal(result.output, '404');
+      assert.deepEqual(calls.slice(-3), [
+        `plugin marketplace add ${source}`,
+        'plugin marketplace update clustercode',
+        `plugin install ${ID} --scope user`,
+      ]);
+    });
   }
+
+  it('also puts it back when the new plugin does not load', async () => {
+    const { run } = fakeClaude([[entry('1.1.0')], []], undefined, [oldSources[0][1]]);
+    const result = await installClaudePlugin(run);
+    assert.ok(!result.ok && result.reason === 'not-loaded' && result.previous === 'restored', JSON.stringify(result));
+  });
+
+  it('says so when the old installation cannot be put back', async () => {
+    const { run } = fakeClaude([[entry('1.1.0')]], { match: 'plugin marketplace add', output: 'offline' }, [oldSources[0][1]]);
+    const result = await installClaudePlugin(run);
+    assert.ok(!result.ok && result.previous === 'lost', JSON.stringify(result));
+  });
+
+  it('keeps a plugin turned off when it moves', async () => {
+    const off = entry('1.2.0', { enabled: false });
+    const { run, calls } = fakeClaude([[off], [off]], undefined, [oldSources[0][1]]);
+    await installClaudePlugin(run);
+    assert.equal(calls.at(-2), `plugin disable ${ID} --scope user`);
+  });
 
   it('installs for the user when only a project has the plugin', async () => {
     const { run, calls } = fakeClaude([[entry('1.2.0', { scope: 'project' })], [entry('1.2.0')]]);
@@ -77,7 +111,7 @@ describe('installClaudePlugin', () => {
 
   it('reports a plugin the user has turned off', async () => {
     const { run } = fakeClaude([[entry('1.2.0', { enabled: false })], [entry('1.2.0', { enabled: false })]]);
-    assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: '1.2.0', enabled: false });
+    assert.deepEqual(await installClaudePlugin(run), { ok: true, version: '1.2.0', previous: '1.2.0', moved: false, enabled: false });
   });
 
   it('changes nothing when Claude Code does not run', async () => {

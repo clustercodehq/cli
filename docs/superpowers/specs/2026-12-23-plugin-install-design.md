@@ -39,4 +39,5 @@ The CLI only runs `claude plugin` commands and never edits Claude Code's files:
 5. List the plugins again, and report success only if it is there without errors.
 
 Any failure stops the command, shows what Claude Code said, and exits with 1. If
-a move fails after step 2, the plugin stays uninstalled until the next run.
+that happens after step 2, the CLI puts the previous source and plugin back, and
+says whether that worked.
