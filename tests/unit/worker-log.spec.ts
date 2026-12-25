@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatWorkerLogLine } from '../../src/lib/worker-log.js';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { formatWorkerLogLine, isMacOsMallocNoise, relayWorkerLog } from '../../src/lib/worker-log.js';
 
 // Assertions are made on the de-colored text so they hold whether or not the
 // test environment supports ANSI (picocolors auto-detects).
@@ -84,5 +86,44 @@ describe('formatWorkerLogLine', () => {
   it('shows --:--:-- for a missing or unparseable time', () => {
     assert.match(fmt('{"level":"INFO","msg":"no time"}'), /^--:--:--  ●  no time$/);
     assert.match(fmt('{"time":"not-a-date","level":"INFO","msg":"bad time"}'), /^--:--:--  ●  bad time$/);
+  });
+});
+
+describe('isMacOsMallocNoise', () => {
+  const noise = "clustercode-agent(3233) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.";
+
+  it("knows macOS's allocator note, whatever process prints it", () => {
+    assert.equal(isMacOsMallocNoise(noise), true);
+    assert.equal(isMacOsMallocNoise(`${noise}\r`), true);
+    assert.equal(isMacOsMallocNoise(noise.replace('clustercode-agent(3233)', 'podman(12)')), true);
+  });
+
+  it('keeps every other line', () => {
+    for (const line of [
+      '',
+      'panic: runtime error: index out of range',
+      'clustercode-agent(3233,0x1f) malloc: *** error for object 0x1: pointer being freed was not allocated',
+      'clustercode-agent(3233) MallocStackLogging: recording malloc and VM allocation stacks in disk files',
+      `main.main()${noise}`,
+      `{"level":"WARN","msg":"command failed","stderr":"${noise}"}`,
+    ]) assert.equal(isMacOsMallocNoise(line), false, line);
+  });
+});
+
+describe('relayWorkerLog', () => {
+  it("passes everything on but macOS's allocator note", async () => {
+    const source = new PassThrough();
+    const written: string[] = [];
+    relayWorkerLog(source, { write: (s: string) => written.push(stripAnsi(s)) > 0 });
+    source.end(
+      '{"time":"2026-07-06T14:08:27Z","level":"INFO","msg":"websocket connected"}\n' +
+        "clustercode-agent(3233) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.\n" +
+        'panic: a real crash\ngoroutine 1 [running]:',
+    );
+    await once(source, 'close');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(written.length, 3);
+    assert.match(written[0], /websocket connected\n$/);
+    assert.deepEqual(written.slice(1), ['panic: a real crash\n', 'goroutine 1 [running]:\n']);
   });
 });
