@@ -3,7 +3,6 @@ import * as clack from '@clack/prompts';
 import pc from 'picocolors';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { dirname } from 'node:path';
-import { createInterface } from 'node:readline';
 import {
   readCredentials,
   readWorkerConfig,
@@ -13,7 +12,7 @@ import {
 import { ensureWorkerBinary } from '../lib/worker-binary.js';
 import { checkContainerRuntime } from '../lib/checks.js';
 import { restoreRawMode, releaseStdin } from '../lib/tty.js';
-import { formatWorkerLogLine } from '../lib/worker-log.js';
+import { relayWorkerLog } from '../lib/worker-log.js';
 import { runDoctor } from './doctor.js';
 
 /** Loopback hosts where the auth bypass is permitted. */
@@ -248,9 +247,7 @@ async function startWorkerProcess(
     [child.stderr, process.stderr],
   ] as const) {
     if (!source) continue;
-    createInterface({ input: source }).on('line', (line) => {
-      sink.write(formatWorkerLogLine(line) + '\n');
-    });
+    relayWorkerLog(source, sink);
   }
 
   child.on('exit', (code) => {

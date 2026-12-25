@@ -1,3 +1,5 @@
+import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import pc from 'picocolors';
 
 /**
@@ -21,7 +23,7 @@ import pc from 'picocolors';
  * Level → symbol/color: INFO cyan ●, WARN yellow ▲ (message yellow),
  * ERROR red ✖ (message red), DEBUG gray ·. Time is dimmed. Any line that is
  * not a JSON log record (a Go panic, a raw print) passes through UNCHANGED so
- * nothing is ever swallowed.
+ * nothing is ever swallowed, except the one line `isMacOsMallocNoise` names.
  */
 
 /** Records with more fields than this expand into the tree block. */
@@ -58,6 +60,28 @@ function formatValue(v: unknown): string {
   } catch {
     return String(v);
   }
+}
+
+const MACOS_MALLOC_NOISE =
+  /^[\w.-]+\(\d+\) MallocStackLogging: can't turn off malloc stack logging because it was not enabled\.$/;
+
+/**
+ * Whether a line is macOS's own note about its memory allocator. Once the Mac
+ * has run critically short of memory, the system library prints it for every
+ * command the agent starts (from the forked copy, onto the agent's stderr)
+ * until the agent is restarted: thousands an hour, scrolling the real log away.
+ * Matched whole, so any other allocator message still shows.
+ */
+export function isMacOsMallocNoise(line: string): boolean {
+  return MACOS_MALLOC_NOISE.test(line.trim());
+}
+
+/** Relays the agent's output to the terminal, one formatted line at a time. */
+export function relayWorkerLog(source: Readable, sink: Pick<Writable, 'write'>): void {
+  createInterface({ input: source }).on('line', (line) => {
+    if (isMacOsMallocNoise(line)) return;
+    sink.write(formatWorkerLogLine(line) + '\n');
+  });
 }
 
 /** Formats one line of agent output. Non-JSON lines are returned verbatim. */
