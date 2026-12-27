@@ -325,7 +325,7 @@ compact half-way: the command carries on to the restart and reports the result.
 
 Install the ClusterCode plugin in [Claude Code](https://code.claude.com/docs/en/setup)
 on this computer, for all your projects. With it you can set up projects, start
-runs and answer gates from Claude Code.
+tasks and answer gates from Claude Code.
 
 ```bash
 clustercode plugin install
