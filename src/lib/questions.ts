@@ -13,6 +13,8 @@ export interface Question {
 export interface QuestionSet {
   intro?: string;
   questions: Question[];
+  /** Set when it is an approval that a schedule stops at. */
+  gate?: { id?: string; label?: string };
 }
 
 export interface Answer {

@@ -14,7 +14,7 @@ const TIMEOUT_MS = 30_000;
 
 /** Where an account's requests go: a set variable, else where its worker connects, else ClusterCode. */
 export function consoleUrlFor(account: Pick<SavedAccount, 'home'>): string {
-  let address = process.env.ORCHESTRATOR_URL || process.env.CLUSTERCODE_ORCHESTRATOR_URL;
+  let address = process.env.ORCHESTRATOR_URL;
   if (!address) {
     try {
       address = (JSON.parse(readFileSync(join(account.home, '.clustercode', 'worker.json'), 'utf8')) as { orchestratorUrl?: string }).orchestratorUrl;
@@ -25,7 +25,7 @@ export function consoleUrlFor(account: Pick<SavedAccount, 'home'>): string {
   let url: URL;
   try {
     // A worker keeps its socket's address, such as wss://host/ws/worker.
-    url = new URL((address || getOrchestratorUrl()).replace(/^ws/, 'http'));
+    url = new URL((address || process.env.CLUSTERCODE_ORCHESTRATOR_URL || getOrchestratorUrl()).replace(/^ws/, 'http'));
   } catch {
     return fail(`"${address}" is not the address of a ClusterCode server.`);
   }

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { stepWord } from '../../src/lib/task-words.js';
 import { checkInputs, definitionChanges, parseDefinition, type WorkflowDefinition } from '../../src/lib/workflow-definition.js';
 
 const graph = { entryNodeId: 'a', nodes: [{ id: 'a', kind: 'run', config: { prompt: 'x' } }], edges: [] };
@@ -24,6 +25,20 @@ describe('definitionChanges', () => {
       'time limit: 60 to 90 minutes', 'step b is added', 'step a is removed', 'connection e is added', 'the first step changes', 'inputs change',
     ]);
   });
+});
+
+describe('stepWord', () => {
+  for (const [step, word] of [
+    [{ kind: 'loop', phase: 'done', result: 'budget_exhausted' }, 'Failed'],
+    [{ kind: 'loop', phase: 'done', result: 'verified' }, 'Done'],
+    [{ kind: 'loop', phase: 'done', result: 'user_cancelled' }, 'Stopped'],
+    [{ kind: 'run', phase: 'done', result: 'completed' }, 'Done'],
+    [{ kind: 'approval', phase: 'done', result: 'skip' }, 'Done'],
+    [{ kind: 'approval', phase: 'failed', verdict: { expired: true } }, 'No reply'],
+    [{ kind: 'run', phase: 'queued' }, 'Waiting'],
+    [{ kind: 'run', phase: 'awaiting_answer' }, 'Needs you'],
+    [{ kind: 'approval', phase: 'awaiting_approval', waitsFor: 'for Sam' }, 'Waiting'],
+  ] as const) it(`${JSON.stringify(step)} is ${word}`, () => assert.equal(stepWord(step), word));
 });
 
 describe('checkInputs', () => {

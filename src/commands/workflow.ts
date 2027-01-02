@@ -68,6 +68,8 @@ signedInOptions(workflowCommand.command('update'))
   .action(signedIn(async (ws, opts: SignedInOptions & { file: string; dryRun?: boolean; force?: boolean }, name: string) => {
     const next = parseDefinition(readInput(opts.file));
     const live = await findWorkflow(ws, name);
+    // Most likely the wrong file, which would replace every step.
+    if (next.name !== undefined && next.name !== live.name) fail(`That definition is of "${next.name}", not "${live.name}". An update does not rename a workflow: do that in the console, or take the name out.`);
     const changes = definitionChanges(next, live);
     const done = (updated: boolean, text: string) => print(opts, { id: live.id, updated, changes }, text);
     const listed = changes.map((c) => `  ${c}`).join('\n');
