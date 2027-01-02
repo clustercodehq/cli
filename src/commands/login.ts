@@ -304,18 +304,24 @@ export function parsePastedLogin(text: string): { apiKey: string; email?: string
   return { apiKey, email: params.get('email') || undefined };
 }
 
-/** What the orchestrator says about a token. Asks an address that needs one: /api/health answers anybody. */
-async function checkToken(apiKey: string): Promise<'valid' | 'refused' | 'unknown'> {
+/**
+ * What is wrong with a token, or nothing. Asks an address that needs one:
+ * /api/health answers anybody. Only 401 is about the token; 403 is an account
+ * that has something left to set up, and its login is good.
+ */
+async function checkToken(apiKey: string): Promise<{ refused: boolean; message?: string }> {
   const orchestratorUrl = getOrchestratorUrl().replace(/^ws/, 'http').replace(/\/ws\/worker$/, '');
   try {
     const res = await fetch(`${orchestratorUrl}/api/tenants`, {
       headers: { Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(15_000),
     });
-    if (res.ok) return 'valid';
-    return res.status === 401 || res.status === 403 ? 'refused' : 'unknown';
+    if (res.ok) return { refused: false };
+    if (res.status === 401) return { refused: true };
+    const said = ((await res.json().catch(() => null)) as { error?: string } | null)?.error;
+    return { refused: false, message: res.status === 403 && said ? said : 'Could not check the login with ClusterCode. Saving it anyway.' };
   } catch {
-    return 'unknown';
+    return { refused: false, message: 'Could not check the login with ClusterCode. Saving it anyway.' };
   }
 }
 
@@ -351,9 +357,9 @@ async function loginWithToken(save: SaveLogin = saveLogin): Promise<BrowserLogin
     email = typed.trim();
   }
 
-  const verdict = await checkToken(parsed.apiKey);
-  if (verdict === 'refused') return { success: false, error: 'ClusterCode did not accept that login. Sign in again for a new one.' };
-  if (verdict === 'unknown') clack.log.warn('Could not check the login with ClusterCode. Saving it anyway.');
+  const { refused, message } = await checkToken(parsed.apiKey);
+  if (refused) return { success: false, error: 'ClusterCode did not accept that login. Sign in again for a new one.' };
+  if (message) clack.log.warn(message);
 
   const { switchedAccount } = save({ apiKey: parsed.apiKey, email, createdAt: new Date().toISOString() });
   return { success: true, switchedAccount };

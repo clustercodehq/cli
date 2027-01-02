@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { print, signedIn, signedInOptions, table } from '../lib/signed-in.js';
+import { fail } from '../lib/user-error.js';
 import { pick, type Workspace } from '../lib/workspace.js';
 
 interface Schedule { id: string; name: string; tenantId: string; enabled: boolean; cronExpression: string | null; timezone: string; nextRunAt: string | null }
@@ -38,7 +39,9 @@ for (const [command, enabled, description] of [
     .description(description)
     .action(signedIn(async (ws, opts, name: string) => {
       const schedule = await findSchedule(ws, name);
-      await ws.session.request('PATCH', `/api/schedules/${schedule.id}`, { enabled });
+      const { schedule: now } = await ws.session.request<{ schedule: Schedule }>('PATCH', `/api/schedules/${schedule.id}`, { enabled });
+      // It is left off, without an error, when it has no next time to run.
+      if (now.enabled !== enabled) fail(`${schedule.name} is still ${now.enabled ? 'on' : 'off'}. Look at its times: ${ws.url(`/schedules/${schedule.id}`)}`);
       print(opts, { id: schedule.id, enabled }, `${schedule.name} is ${enabled ? 'on' : 'off'} ${ws.where}`);
     }));
 }

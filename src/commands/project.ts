@@ -39,7 +39,7 @@ signedInOptions(projectCommand.command('link'))
     const link = { tenantId: p.tenantId, projectId: p.id, projectName: p.name };
     const path = writeLink(link);
     print(opts, { ...link, path }, `Linked to ${p.name} in ${path}`);
-  }));
+  }, { ignoreLink: true }));
 
 signedInOptions(projectCommand.command('check'))
   .argument('[project]', 'Its name or id. Without it, the project this repository is linked to')

@@ -33,10 +33,11 @@ export class Workspace {
     private readonly only: Tenant | null,
   ) {}
 
-  static async connect(opts: ConnectOptions): Promise<Workspace> {
+  /** `ignoreLink` is for writing the link: one that is broken or points elsewhere must not be in the way. */
+  static async connect(opts: ConnectOptions, { ignoreLink = false } = {}): Promise<Workspace> {
     const accounts = savedAccounts();
     if (accounts.length === 0) fail('Not signed in. Run `clustercode accounts add`.');
-    const link = readLink();
+    const link = ignoreLink ? null : readLink();
 
     let candidates = accounts;
     if (opts.account) {

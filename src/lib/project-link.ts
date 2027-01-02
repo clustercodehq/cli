@@ -10,15 +10,15 @@ export interface ProjectLink {
   projectName: string;
 }
 
-function repoRoot(): string {
+function repoRoot(): string | null {
   const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
-  return r.status === 0 ? r.stdout.trim() : process.cwd();
+  return r.status === 0 ? r.stdout.trim() : null;
 }
 
-export const linkPath = (): string => join(repoRoot(), '.clustercode', 'project.json');
+const linkIn = (folder: string): string => join(folder, '.clustercode', 'project.json');
 
 export function readLink(): ProjectLink | null {
-  const path = linkPath();
+  const path = linkIn(repoRoot() ?? process.cwd());
   if (!existsSync(path)) return null;
   try {
     const link = JSON.parse(readFileSync(path, 'utf8')) as Partial<ProjectLink>;
@@ -30,7 +30,8 @@ export function readLink(): ProjectLink | null {
 }
 
 export function writeLink(link: ProjectLink): string {
-  const path = linkPath();
+  // From the home folder it would land among the CLI's own files.
+  const path = linkIn(repoRoot() ?? fail('This is not a git repository. Run it in the one to link.'));
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(link, null, 2)}\n`);
   return path;

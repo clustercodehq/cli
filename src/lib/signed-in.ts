@@ -30,11 +30,12 @@ export async function reportErrors(run: () => Promise<void>): Promise<void> {
 /** Runs a command's work signed in, and signs out again however it ends. */
 export function signedIn<A extends unknown[], O extends SignedInOptions>(
   work: (ws: Workspace, opts: O, ...args: A) => Promise<void>,
+  how: { ignoreLink?: boolean } = {},
 ): (...all: unknown[]) => Promise<void> {
   // Commander passes the arguments, then the options, then the command itself.
   return (...all) => reportErrors(async () => {
     const opts = all.at(-2) as O;
-    const ws = await Workspace.connect(opts);
+    const ws = await Workspace.connect(opts, how);
     try {
       await work(ws, opts, ...(all.slice(0, -2) as A));
     } finally {

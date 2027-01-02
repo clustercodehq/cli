@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -25,7 +25,7 @@ const TASK = '00000000-0000-4000-8000-00000000000d';
 const S = '00000000-0000-4000-8000-00000000000e';
 const WORKER = '00000000-0000-4000-8000-00000000000f';
 
-interface Sent { method: string; path: string; body: unknown; token: string }
+interface Sent { method: string; path: string; query: string; body: unknown; token: string }
 type Reply = unknown | ((sent: Sent) => { status: number; body: unknown });
 
 let server: Server;
@@ -53,7 +53,7 @@ before(async () => {
     req.on('data', (c) => { text += c; });
     req.on('end', () => {
       const path = (req.url ?? '').split('?')[0];
-      const entry: Sent = { method: req.method ?? '', path, body: text ? JSON.parse(text) : undefined, token: (req.headers.authorization ?? '').replace('Bearer ', '') };
+      const entry: Sent = { method: req.method ?? '', path, query: (req.url ?? '').split('?')[1] ?? '', body: text ? JSON.parse(text) : undefined, token: (req.headers.authorization ?? '').replace('Bearer ', '') };
       sent.push(entry);
       const reply = routes[`${entry.method} ${path}`];
       const { status, body } = reply === undefined ? { status: 404, body: { error: 'Not found' } }
@@ -70,6 +70,7 @@ beforeEach((t) => {
   home = mkdtempSync(join(tmpdir(), 'clustercode-signed-in-'));
   cwd = join(home, 'repo');
   mkdirSync(cwd);
+  execFileSync('git', ['init', '-q', cwd]);
   sent = [];
   account('me@x.io', 'login-me', '2026-01-02');
   routes = {
@@ -80,6 +81,7 @@ beforeEach((t) => {
     'GET /api/projects': pageOf('projects', [{ id: P, name: 'app', tenantId: T1, repository: 'https://github.com/a/b' }]),
     [`GET /api/projects/${P}`]: { project: { id: P, name: 'app', tenantId: T1, repository: 'https://github.com/a/b' } },
     'GET /api/workflows': pageOf('rows', [workflow]),
+    'GET /api/board': { cards: [] },
     'GET /api/workers': { workers: [{ id: WORKER, name: 'mac', status: 'online', tenantId: T1 }] },
   };
   // `t` has an `after` only on a test's own context; the folder goes with the suite's temp dir otherwise.
@@ -182,6 +184,23 @@ describe('workflow', () => {
     assert.deepEqual(changes(), []);
   });
 
+  it('update refuses the definition of another workflow, also with --force', async () => {
+    const { code, err } = await cli(['workflow', 'update', 'deploy', '--file', '-', '--force'], definition({ name: 'release' }));
+    assert.equal(code, 1);
+    assert.match(err, /of "release", not "deploy"/);
+    assert.deepEqual(changes(), []);
+  });
+
+  it('update reads a file as Windows PowerShell writes it', async () => {
+    routes[`PATCH /api/workflows/${W}`] = { workflow };
+    const file = join(home, 'w.json');
+    for (const bytes of [Buffer.from(`\uFEFF${definition({})}`, 'utf16le'), Buffer.from(`\uFEFF${definition({})}`, 'utf8')]) {
+      writeFileSync(file, bytes);
+      const { code, err } = await cli(['workflow', 'update', 'deploy', '--file', file]);
+      assert.equal(code, 0, err);
+    }
+  });
+
   it('run starts nothing without a required input, and lists what it takes', async () => {
     const { code, err } = await cli(['workflow', 'run', 'deploy']);
     assert.equal(code, 1);
@@ -216,6 +235,57 @@ describe('task', () => {
     routes[`POST /api/tasks/${TASK}/answer`] = {};
     assert.equal((await cli(['task', 'answer', TASK, 'staging'])).code, 0);
     assert.deepEqual(changes().map((s) => s.body), [{ answers: { answers: [{ id: 'q1', selectedLabels: ['Staging'] }] }, askId: 'ask-1' }]);
+  });
+
+  it('message goes on with a task whose turn is over', async () => {
+    routes[`GET /api/tasks/${TASK}`] = { execution: execution('idle'), pendingQuestion: null };
+    routes[`POST /api/tasks/${TASK}/resume`] = {};
+    const { code, out } = await cli(['task', 'message', TASK, 'And the tests']);
+    assert.equal(code, 0);
+    assert.match(out, /Started again/);
+    assert.deepEqual(changes().map((s) => [s.path, s.body]), [[`/api/tasks/${TASK}/resume`, { instruction: 'And the tests' }]]);
+  });
+
+  it('message reaches one that works without ending its turn', async () => {
+    routes[`GET /api/tasks/${TASK}`] = { execution: execution('running'), pendingQuestion: null };
+    routes[`POST /api/tasks/${TASK}/messages`] = {};
+    assert.equal((await cli(['task', 'message', TASK, 'Hi'])).code, 0);
+    assert.deepEqual(changes().map((s) => [s.path, s.body]), [[`/api/tasks/${TASK}/messages`, { content: 'Hi' }]]);
+  });
+
+  it('leads to the task that asks when it is one further down', async () => {
+    routes[`GET /api/tasks/${TASK}`] = { execution: execution('running'), pendingQuestion: null };
+    routes['GET /api/board'] = { cards: [{ key: `task:${TASK}`, name: 'parent', column: 'needs_you', state: 'needs_you', line: null, number: null, project: null, ask: { who: 'Its subagent “db” asks', question: 'Drop the table?', url: `/api/tasks/${R}/answer` } }] };
+    const list = await cli(['task', 'list', '--needs-you']);
+    assert.match(list.out, new RegExp(`Drop the table\\?\\s+task:${R}$`, 'm'));
+    assert.match((await cli(['task', 'show', TASK])).out, new RegExp(`Needs you[^]*answer it as task:${R}`));
+    const { code, err } = await cli(['task', 'answer', TASK, 'yes']);
+    assert.equal(code, 1);
+    assert.match(err, new RegExp(`task:${R}`));
+    assert.deepEqual(changes(), []);
+  });
+
+  it('show asks each kind for the end of its conversation', async () => {
+    routes[`GET /api/tasks/${TASK}`] = { execution: execution('completed'), pendingQuestion: null, events: { rows: [
+      { role: 'system', actor: 'user', content: 'Use port 3000', toolName: null, createdAt: 't1' },
+      { role: 'assistant', actor: 'codex', content: 'Inner words', toolName: null, createdAt: 't2' },
+    ] } };
+    routes[`GET /api/schedules/${S}/executions/${TASK}`] = { execution: execution('completed'), pendingQuestion: null };
+    const { out } = await cli(['task', 'show', `task:${TASK}`, '--messages', '5']);
+    await cli(['task', 'show', `schedule:${S}/${TASK}`, '--messages', '5']);
+    assert.deepEqual(sent.filter((s) => s.path.endsWith(TASK)).map((s) => s.query), ['eventsLatest=1&eventsPageSize=5', 'order=desc&eventsPageSize=5']);
+    assert.match(out, /To it, t1:\n\s+Use port 3000\n\s+codex, t2:/);
+  });
+
+  it('answer decides a schedule\'s approval instead of answering it', async () => {
+    const at = `/api/schedules/${S}/executions/${TASK}`;
+    routes[`GET ${at}`] = { execution: execution('awaiting_input'), pendingQuestion: { gate: {}, questions: [{ id: 'q1', question: 'Push it?', kind: 'text' }] }, pendingAskId: 'ask-3' };
+    routes[`POST ${at}/answer`] = {};
+    assert.equal((await cli(['task', 'answer', `schedule:${S}/${TASK}`, 'yes'])).code, 1);
+    assert.equal((await cli(['task', 'answer', `schedule:${S}/${TASK}`, 'request_changes'])).code, 1);
+    assert.deepEqual(changes(), []);
+    assert.equal((await cli(['task', 'answer', `schedule:${S}/${TASK}`, 'request_changes', '--feedback', 'Smaller'])).code, 0);
+    assert.deepEqual(changes().map((s) => s.body), [{ decision: 'request_changes', askId: 'ask-3', feedback: 'Smaller' }]);
   });
 
   it('answer reads a schedule\'s question where that kind keeps it', async () => {
@@ -290,6 +360,36 @@ describe('project', () => {
   it('link writes ids and a name', async () => {
     await cli(['project', 'link', 'app']);
     assert.deepEqual(JSON.parse(readFileSync(join(cwd, '.clustercode', 'project.json'), 'utf8')), { tenantId: T1, projectId: P, projectName: 'app' });
+  });
+});
+
+describe('project link', () => {
+  it('replaces a link that is broken or of another tenant', async () => {
+    for (const before of ['{', JSON.stringify({ tenantId: T2, projectId: T2, projectName: 'old' })]) {
+      link();
+      writeFileSync(join(cwd, '.clustercode', 'project.json'), before);
+      const { code, err } = await cli(['project', 'link', 'app']);
+      assert.equal(code, 0, err);
+    }
+  });
+
+  it('writes nothing outside a repository', async () => {
+    const repo = cwd;
+    cwd = home;
+    const { code, err } = await cli(['project', 'link', 'app']);
+    cwd = repo;
+    assert.equal(code, 1);
+    assert.match(err, /not a git repository/);
+  });
+});
+
+describe('schedule', () => {
+  it('enable says so when the server left it off', async () => {
+    routes['GET /api/schedules'] = { schedules: [{ id: S, name: 'sweep', tenantId: T1, enabled: false, timezone: 'UTC' }] };
+    routes[`PATCH /api/schedules/${S}`] = { schedule: { id: S, enabled: false } };
+    const { code, err } = await cli(['schedule', 'enable', 'sweep']);
+    assert.equal(code, 1);
+    assert.match(err, /still off/);
   });
 });
 

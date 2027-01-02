@@ -5,7 +5,7 @@ import { buildAnswers, describeQuestions, type QuestionSet } from '../lib/questi
 import { collect, readInput } from '../lib/read-input.js';
 import { print, signedIn, signedInOptions, table, type SignedInOptions } from '../lib/signed-in.js';
 import { formatTaskRef, parseTaskRef, taskPath, type TaskRef } from '../lib/task-ref.js';
-import { runWord, statusWord, type WorkflowRun } from '../lib/task-words.js';
+import { runWord, statusWord, stepWord, type StepState, type WorkflowRun } from '../lib/task-words.js';
 import { fail } from '../lib/user-error.js';
 import { stepName, type WorkflowGraph } from '../lib/workflow-definition.js';
 import { pick, type Workspace } from '../lib/workspace.js';
@@ -19,9 +19,10 @@ interface Card {
   column: 'needs_you' | 'working' | 'waiting' | 'done';
   state: string;
   line: string | null;
-  ask: { question: string } | null;
+  /** `url` is where the answer goes, which can be a task further down. */
+  ask: { who: string; question: string; url: string } | null;
 }
-interface TaskEvent { role: string; content: string; toolName: string | null; createdAt: string }
+interface TaskEvent { role: string; actor: string | null; content: string; toolName: string | null; createdAt: string }
 interface TaskDetail {
   execution: { id: string; name: string | null; status: string; startedAt: string; completedAt: string | null; summary: string | null; stoppedReason: string | null };
   pendingQuestion: { set: QuestionSet; askId?: string } | QuestionSet | null;
@@ -29,7 +30,7 @@ interface TaskDetail {
   pendingAskId?: string;
   events?: { rows: TaskEvent[] };
 }
-interface Attempt { id: string; nodeId: string; phase: string; summary: string | null; errorDetail?: string | null }
+interface Attempt extends StepState { id: string; nodeId: string; summary: string | null; errorDetail?: string | null }
 interface WorkflowDetail {
   run: WorkflowRun & { graphSnapshot?: WorkflowGraph; branchName?: string | null };
   attempts: Attempt[];
@@ -42,6 +43,8 @@ type Known = Exclude<TaskRef, { kind: 'id' }>;
 /** What a task waits for a person to say. */
 type Ask =
   | { type: 'gate'; attemptId: string; step: string; question: string; answers: string[] }
+  /** The approval a schedule stops at. It is decided, not answered. */
+  | { type: 'decision'; set: QuestionSet; askId: string | null }
   | { type: 'question'; set: QuestionSet; askId: string | null; revision?: string | null };
 
 interface Found {
@@ -51,11 +54,26 @@ interface Found {
   status: string;
   url: string;
   ask: Ask | null;
+  /** What a task under this one asks, when this one asks nothing itself. */
+  below: { ref: string; who: string; question: string } | null;
   detail: TaskDetail | WorkflowDetail;
 }
 
 const isWorkflow = (d: TaskDetail | WorkflowDetail): d is WorkflowDetail => 'run' in d;
 const readBoard = async (ws: Workspace, who: 'mine' | 'everyone') => (await ws.session.get<{ cards: Card[] }>(`/api/board?who=${who}`)).cards;
+
+/** The task a card's question is answered at: itself, or one under it. */
+function askRef(card: Card): string {
+  const id = /^\/api\/tasks\/([0-9a-f-]{36})\/answer$/i.exec(card.ask?.url ?? '')?.[1];
+  return id ? formatTaskRef({ kind: 'task', id }) : card.key;
+}
+
+async function askedBelow(ws: Workspace, ref: Known): Promise<Found['below']> {
+  const key = formatTaskRef(ref);
+  const card = (await readBoard(ws, 'everyone')).find((c) => c.key === key);
+  if (!card?.ask || askRef(card) === key) return null;
+  return { ref: askRef(card), who: card.ask.who, question: card.ask.question };
+}
 
 /** Finds out which kind of task an id alone is. */
 async function resolveRef(ws: Workspace, given: string): Promise<Known> {
@@ -91,42 +109,51 @@ function workflowAsk({ run, attempts, openQuestion }: WorkflowDetail): Ask | nul
 function taskAsk({ pendingQuestion, pendingAskId }: TaskDetail): Ask | null {
   if (!pendingQuestion) return null;
   if ('set' in pendingQuestion) return { type: 'question', set: pendingQuestion.set, askId: pendingQuestion.askId ?? null };
-  return { type: 'question', set: pendingQuestion, askId: pendingAskId ?? null };
+  return { type: pendingQuestion.gate ? 'decision' : 'question', set: pendingQuestion, askId: pendingAskId ?? null };
 }
 
-async function findTask(ws: Workspace, given: string, query = ''): Promise<Found> {
+/** `latest` is how many of a conversation's last entries to read along. */
+async function findTask(ws: Workspace, given: string, latest = 1): Promise<Found> {
   const ref = await resolveRef(ws, given);
   const url = ws.url(taskPath(ref).slice('/api'.length));
-  const detail = await ws.session.get<TaskDetail | WorkflowDetail>(taskPath(ref) + query);
-  if (isWorkflow(detail)) {
-    const { run } = detail;
-    return { ref, url, detail, name: run.name ?? `${detail.workflowName} #${run.number}`, status: run.status, word: runWord(run), ask: workflowAsk(detail) };
-  }
-  const { execution } = detail;
-  return { ref, url, detail, name: execution.name ?? 'Task without a name', status: execution.status, word: statusWord(execution.status), ask: taskAsk(detail) };
+  const query = { task: 'eventsLatest=1&', schedule: 'order=desc&', workflow: '' }[ref.kind];
+  const detail = await ws.session.get<TaskDetail | WorkflowDetail>(`${taskPath(ref)}?${query}eventsPageSize=${latest}`);
+  const status = isWorkflow(detail) ? detail.run.status : detail.execution.status;
+  const ask = isWorkflow(detail) ? workflowAsk(detail) : taskAsk(detail);
+  const below = !ask && ['running', 'awaiting_input'].includes(status) ? await askedBelow(ws, ref) : null;
+  const name = isWorkflow(detail) ? detail.run.name ?? `${detail.workflowName} #${detail.run.number}` : detail.execution.name ?? 'Task without a name';
+  const word = below ? 'Needs you' : isWorkflow(detail) ? runWord(detail.run) : statusWord(status);
+  return { ref, url, detail, name, status, word, ask, below };
 }
+
+const DECISIONS = ['approve', 'request_changes', 'reject'];
+
+const describeBelow = ({ ref, who, question }: NonNullable<Found['below']>) => `${who}: ${question}\nSee and answer it as ${ref}`;
 
 function describeAsk(ask: Ask): string {
   if (ask.type === 'gate') return `Waits at "${ask.step}" for an answer: ${ask.question}\nAnswers: ${ask.answers.join(' | ')}`;
+  if (ask.type === 'decision') return `Waits for your decision:\n${[ask.set.intro, ...ask.set.questions.map((q) => q.question)].filter(Boolean).join('\n')}\nAnswers: ${DECISIONS.join(' | ')}. request_changes needs --feedback "<what to change>"`;
   return `Waits for an answer:\n${describeQuestions(ask.set)}`;
 }
 
 const indent = (text: string) => `    ${text.trim().replaceAll('\n', '\n    ')}`;
 /** What was said, without the calls an agent made in between. */
-const spoken = (events: readonly TaskEvent[]) => events.filter((e) => !e.toolName && e.content?.trim() && !e.content.startsWith('{"') && (e.role === 'assistant' || e.role === 'user'));
+const spoken = (events: readonly TaskEvent[]) => events.filter((e) => e.content?.trim() && !e.content.startsWith('{"') && (e.actor === 'user' || (e.role === 'assistant' && !e.toolName)));
+/** What it was told comes from people, other agents and ClusterCode alike. Whoever else speaks and is not its own agent is one that it runs. */
+const speaker = ({ actor }: TaskEvent) => (actor === 'user' ? 'To it' : actor && actor !== 'nova' ? actor : 'Agent');
 
-function describeTask({ ref, name, word, url, ask, detail }: Found): string {
+function describeTask({ ref, name, word, url, ask, below, detail }: Found): string {
   const body = isWorkflow(detail)
     ? [
       detail.run.branchName ? `Branch: ${detail.run.branchName}` : '',
-      ...detail.attempts.map((a) => `  ${stepName(detail.run.graphSnapshot, a.nodeId)}: ${statusWord(a.phase)}${a.summary || a.errorDetail ? `\n${indent([a.summary, a.errorDetail].filter(Boolean).join('\n'))}` : ''}`),
+      ...detail.attempts.map((a) => `  ${stepName(detail.run.graphSnapshot, a.nodeId)}: ${stepWord(a)}${a.summary || a.errorDetail ? `\n${indent([a.summary, a.errorDetail].filter(Boolean).join('\n'))}` : ''}`),
     ]
     : [
       detail.execution.stoppedReason ? `Why it ended: ${detail.execution.stoppedReason}` : '',
       detail.execution.summary ?? '',
-      ...spoken(detail.events?.rows ?? []).map((e) => `  ${e.role === 'user' ? 'You' : 'Agent'}, ${e.createdAt}:\n${indent(e.content)}`),
+      ...spoken(detail.events?.rows ?? []).map((e) => `  ${speaker(e)}, ${e.createdAt}:\n${indent(e.content)}`),
     ];
-  return [`${name}: ${word}`, url, formatTaskRef(ref), ...body, ask ? describeAsk(ask) : ''].filter(Boolean).join('\n');
+  return [`${name}: ${word}`, url, formatTaskRef(ref), ...body, ask ? describeAsk(ask) : '', below ? describeBelow(below) : ''].filter(Boolean).join('\n');
 }
 
 export const taskCommand = new Command('task').description('See, start and steer tasks, those of workflows and schedules included');
@@ -142,8 +169,8 @@ signedInOptions(taskCommand.command('list'))
       .filter((c) => !ws.link || c.project?.id === ws.link.projectId)
       .filter((c) => !opts.needsYou || c.column === 'needs_you')
       .sort((a, b) => order.indexOf(a.column) - order.indexOf(b.column));
-    print(opts, cards, table(
-      cards.map((c) => [statusWord(c.state), c.number ? `${c.name} #${c.number}` : c.name, c.ask?.question ?? c.line, c.key]),
+    print(opts, cards.map((c) => ({ ...c, ref: askRef(c) })), table(
+      cards.map((c) => [statusWord(c.state), c.number ? `${c.name} #${c.number}` : c.name, c.ask?.question ?? c.line, askRef(c)]),
       `Nothing${opts.needsYou ? ' waits for you' : ''}${ws.link ? ` in ${ws.link.projectName}` : ''}.`,
     ));
   }));
@@ -157,8 +184,8 @@ signedInOptions(taskCommand.command('show'))
   }, 30)
   .description('Show how a task is going, what it said, and what it asks')
   .action(signedIn(async (ws, opts: SignedInOptions & { messages: number }, given: string) => {
-    const task = await findTask(ws, given, `?eventsLatest=1&eventsPageSize=${opts.messages}`);
-    print(opts, { ...task.detail, ref: formatTaskRef(task.ref), url: task.url, ask: task.ask }, describeTask(task));
+    const task = await findTask(ws, given, opts.messages);
+    print(opts, { ...task.detail, ref: formatTaskRef(task.ref), url: task.url, ask: task.ask, below: task.below }, describeTask(task));
   }));
 
 signedInOptions(taskCommand.command('start'))
@@ -200,32 +227,47 @@ signedInOptions(taskCommand.command('message'))
   .argument('<task>', 'A reference from `task list`, an id, or a link')
   .argument('[text]', 'What to tell it')
   .option('--file <path>', 'What to tell it, from a file, or - to read it from a pipe')
-  .description('Send a message to a task')
+  .description('Tell a task something while it works, or go on with one that ended')
   .action(signedIn(async (ws, opts: SignedInOptions & { file?: string }, given: string, text: string | undefined) => {
     if ((text === undefined) === (opts.file === undefined)) fail('Say what to send, as text or with --file.');
     const content = (text ?? readInput(opts.file!)).trim() || fail('The message is empty.');
     const task = await findTask(ws, given);
     if (isWorkflow(task.detail)) fail(`${task.name} is a workflow. Message the task of the step that works, which its page shows: ${task.url}`);
     if (task.ask) fail(`${task.name} waits for an answer. Use \`clustercode task answer\`.\n${describeAsk(task.ask)}`);
-    const sent = await ws.session.post(`${taskPath(task.ref)}/messages`, { content });
-    print(opts, sent, `Sent to ${task.name} ${ws.where}`);
+    if (task.status === 'awaiting_input') fail(`${task.name} waits for an answer that only its page can show: ${task.url}`);
+    // One that works takes a message; one whose turn is over starts again with it.
+    const works = task.status === 'running';
+    if (!works && task.ref.kind === 'schedule') fail(`${task.name} no longer works. Go on with it on its page: ${task.url}`);
+    const sent = works
+      ? await ws.session.post(`${taskPath(task.ref)}/messages`, { content })
+      : await ws.session.post(`${taskPath(task.ref)}/resume`, { instruction: content });
+    print(opts, sent, `${works ? 'Sent to' : 'Started again with your message:'} ${task.name} ${ws.where}`);
   }));
 
 signedInOptions(taskCommand.command('answer'))
   .argument('<task>', 'A reference from `task list`, an id, or a link')
   .argument('[answer]', 'The answer, when one thing is asked')
   .option('--answer <id=answer>', 'The answer to one of several questions. Give it again for each', collect)
-  .description('Answer what a task asks: a question, or an approval in a workflow')
-  .action(signedIn(async (ws, opts: SignedInOptions & { answer?: string[] }, given: string, answer: string | undefined) => {
+  .option('--feedback <text>', 'What to say with a decision on a schedule\'s approval')
+  .description('Answer what a task asks: a question or an approval')
+  .action(signedIn(async (ws, opts: SignedInOptions & { answer?: string[]; feedback?: string }, given: string, answer: string | undefined) => {
     const task = await findTask(ws, given);
     const { ask } = task;
+    if (task.below) fail(`${task.name} asks nothing itself. ${describeBelow(task.below)}`);
     if (!ask) return fail(`${task.name} asks nothing now. It is: ${task.word}.`);
     if (answer === undefined && !opts.answer?.length) fail(`What is the answer?\n${describeAsk(ask)}`);
 
+    if (opts.feedback !== undefined && ask.type !== 'decision') fail('--feedback is only for a schedule\'s approval.');
     if (ask.type === 'gate') {
       if (answer === undefined || !ask.answers.includes(answer)) fail(`"${ask.step}" takes one of: ${ask.answers.join(' | ')}`);
       await ws.session.post(`${taskPath(task.ref)}/approve`, { branch: answer, attemptId: ask.attemptId });
       return print(opts, { ref: formatTaskRef(task.ref), step: ask.step, answer }, `Answered "${ask.step}" with "${answer}" ${ws.where}`);
+    }
+    if (ask.type === 'decision') {
+      if (answer === undefined || !DECISIONS.includes(answer)) fail(`It takes one of: ${DECISIONS.join(' | ')}`);
+      if (answer === 'request_changes' && !opts.feedback?.trim()) fail('Say what to change with --feedback.');
+      await ws.session.post(`${taskPath(task.ref)}/answer`, { decision: answer, askId: ask.askId, ...(opts.feedback?.trim() ? { feedback: opts.feedback.trim() } : {}) });
+      return print(opts, { ref: formatTaskRef(task.ref), decision: answer }, `Decided "${answer}" for ${task.name} ${ws.where}`);
     }
     const answers = buildAnswers(ask.set, answer, opts.answer ?? []);
     await ws.session.post(`${taskPath(task.ref)}/answer`, {

@@ -1,11 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { fail } from './user-error.js';
 
+/** What `>` writes in Windows PowerShell is UTF-16, and other tools there put a mark before UTF-8. */
+function decode(bytes: Buffer): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
+  return bytes.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 /** A file's text, or what is piped in for `-`. */
 export function readInput(file: string): string {
   if (file === '-' && process.stdin.isTTY) fail('Nothing is piped in to read.');
   try {
-    return readFileSync(file === '-' ? 0 : file, 'utf8');
+    return decode(readFileSync(file === '-' ? 0 : file));
   } catch (e) {
     return fail(`Cannot read ${file === '-' ? 'what was piped in' : file}: ${(e as Error).message}`);
   }
