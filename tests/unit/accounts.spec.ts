@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { getAccountsDir, matchAccounts, removeAccount, saveAccount, savedAccounts } from '../../src/lib/accounts.js';
 import { consoleUrlFor } from '../../src/lib/api.js';
 import { cleanRepoUrl } from '../../src/lib/project-link.js';
-import { parsePastedLogin } from '../../src/commands/login.js';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { checkToken, parsePastedLogin } from '../../src/commands/login.js';
 
 const KEYS = ['HOME', 'USERPROFILE', 'ORCHESTRATOR_URL', 'CLUSTERCODE_ORCHESTRATOR_URL'] as const;
 let before: Record<string, string | undefined>;
@@ -100,4 +102,28 @@ describe('parsePastedLogin', () => {
     for (const text of ['', 'two words', 'https://clustercode.io/login?cli=true']) assert.ok('error' in parsePastedLogin(text), text);
     assert.deepEqual(parsePastedLogin('http://127.0.0.1:5/callback?error=token_generation_failed'), { error: 'token generation failed' });
   });
+});
+
+describe('checkToken', () => {
+  for (const [status, body, expected] of [
+    [200, [], { refused: false }],
+    [401, { error: 'Unauthorized' }, { refused: true }],
+    // The login is good; the account has something left to set up.
+    [403, { error: 'No active plan.' }, { refused: false, message: 'No active plan.' }],
+    [500, {}, { refused: false, message: 'Could not check the login with ClusterCode. Saving it anyway.' }],
+  ] as const) {
+    it(`reads ${status}`, async () => {
+      const seen: (string | undefined)[] = [];
+      const server = createServer((req, res) => { seen.push(req.url, req.headers.authorization); res.writeHead(status).end(JSON.stringify(body)); });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      process.env.ORCHESTRATOR_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        assert.deepEqual(await checkToken('tok'), expected);
+        assert.deepEqual(seen, ['/api/tenants', 'Bearer tok']);
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+  }
 });
