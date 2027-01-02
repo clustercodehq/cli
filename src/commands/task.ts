@@ -62,17 +62,19 @@ interface Found {
 const isWorkflow = (d: TaskDetail | WorkflowDetail): d is WorkflowDetail => 'run' in d;
 const readBoard = async (ws: Workspace, who: 'mine' | 'everyone') => (await ws.session.get<{ cards: Card[] }>(`/api/board?who=${who}`)).cards;
 
-/** The task a card's question is answered at: itself, or one under it. */
-function askRef(card: Card): string {
+/** The task under a card's own that asks its question, if it is not the card's own. */
+function answerRef(card: Card): string | null {
   const id = /^\/api\/tasks\/([0-9a-f-]{36})\/answer$/i.exec(card.ask?.url ?? '')?.[1];
-  return id ? formatTaskRef({ kind: 'task', id }) : card.key;
+  const ref = id && formatTaskRef({ kind: 'task', id });
+  return ref && ref !== card.key ? ref : null;
 }
 
 async function askedBelow(ws: Workspace, ref: Known): Promise<Found['below']> {
   const key = formatTaskRef(ref);
   const card = (await readBoard(ws, 'everyone')).find((c) => c.key === key);
-  if (!card?.ask || askRef(card) === key) return null;
-  return { ref: askRef(card), who: card.ask.who, question: card.ask.question };
+  const below = card && answerRef(card);
+  if (!card?.ask || !below) return null;
+  return { ref: below, who: card.ask.who, question: card.ask.question };
 }
 
 /** Finds out which kind of task an id alone is. */
@@ -112,15 +114,19 @@ function taskAsk({ pendingQuestion, pendingAskId }: TaskDetail): Ask | null {
   return { type: pendingQuestion.gate ? 'decision' : 'question', set: pendingQuestion, askId: pendingAskId ?? null };
 }
 
-/** `latest` is how many of a conversation's last entries to read along. */
-async function findTask(ws: Workspace, given: string, latest = 1): Promise<Found> {
+/**
+ * `latest` is how many of a conversation's last entries to read along.
+ * `lookBelow` also asks whether a task under this one waits for an answer; a
+ * task can be over its own turn while one of them does.
+ */
+async function findTask(ws: Workspace, given: string, { latest = 1, lookBelow = false } = {}): Promise<Found> {
   const ref = await resolveRef(ws, given);
   const url = ws.url(taskPath(ref).slice('/api'.length));
   const query = { task: 'eventsLatest=1&', schedule: 'order=desc&', workflow: '' }[ref.kind];
   const detail = await ws.session.get<TaskDetail | WorkflowDetail>(`${taskPath(ref)}?${query}eventsPageSize=${latest}`);
   const status = isWorkflow(detail) ? detail.run.status : detail.execution.status;
   const ask = isWorkflow(detail) ? workflowAsk(detail) : taskAsk(detail);
-  const below = !ask && ['running', 'awaiting_input'].includes(status) ? await askedBelow(ws, ref) : null;
+  const below = lookBelow && !ask ? await askedBelow(ws, ref) : null;
   const name = isWorkflow(detail) ? detail.run.name ?? `${detail.workflowName} #${detail.run.number}` : detail.execution.name ?? 'Task without a name';
   const word = below ? 'Needs you' : isWorkflow(detail) ? runWord(detail.run) : statusWord(status);
   return { ref, url, detail, name, status, word, ask, below };
@@ -158,7 +164,7 @@ function describeTask({ ref, name, word, url, ask, below, detail }: Found): stri
 
 export const taskCommand = new Command('task').description('See, start and steer tasks, those of workflows and schedules included');
 
-signedInOptions(taskCommand.command('list'))
+signedInOptions(taskCommand.command('list'), { tenant: false })
   .option('--needs-you', 'Only what waits for you')
   .option('--everyone', 'Also what others in your tenants started')
   .description('List what needs you, works, waits, or ended in the last 24 hours')
@@ -169,8 +175,8 @@ signedInOptions(taskCommand.command('list'))
       .filter((c) => !ws.link || c.project?.id === ws.link.projectId)
       .filter((c) => !opts.needsYou || c.column === 'needs_you')
       .sort((a, b) => order.indexOf(a.column) - order.indexOf(b.column));
-    print(opts, cards.map((c) => ({ ...c, ref: askRef(c) })), table(
-      cards.map((c) => [statusWord(c.state), c.number ? `${c.name} #${c.number}` : c.name, c.ask?.question ?? c.line, askRef(c)]),
+    print(opts, cards.map((c) => ({ ...c, answerRef: answerRef(c) })), table(
+      cards.map((c) => [statusWord(c.state), c.number ? `${c.name} #${c.number}` : c.name, c.ask ? `${c.ask.question}${answerRef(c) ? ` (answer as ${answerRef(c)})` : ''}` : c.line, c.key]),
       `Nothing${opts.needsYou ? ' waits for you' : ''}${ws.link ? ` in ${ws.link.projectName}` : ''}.`,
     ));
   }));
@@ -184,7 +190,7 @@ signedInOptions(taskCommand.command('show'))
   }, 30)
   .description('Show how a task is going, what it said, and what it asks')
   .action(signedIn(async (ws, opts: SignedInOptions & { messages: number }, given: string) => {
-    const task = await findTask(ws, given, opts.messages);
+    const task = await findTask(ws, given, { latest: opts.messages, lookBelow: true });
     print(opts, { ...task.detail, ref: formatTaskRef(task.ref), url: task.url, ask: task.ask, below: task.below }, describeTask(task));
   }));
 
@@ -251,7 +257,7 @@ signedInOptions(taskCommand.command('answer'))
   .option('--feedback <text>', 'What to say with a decision on a schedule\'s approval')
   .description('Answer what a task asks: a question or an approval')
   .action(signedIn(async (ws, opts: SignedInOptions & { answer?: string[]; feedback?: string }, given: string, answer: string | undefined) => {
-    const task = await findTask(ws, given);
+    const task = await findTask(ws, given, { lookBelow: true });
     const { ask } = task;
     if (task.below) fail(`${task.name} asks nothing itself. ${describeBelow(task.below)}`);
     if (!ask) return fail(`${task.name} asks nothing now. It is: ${task.word}.`);

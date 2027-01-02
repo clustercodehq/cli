@@ -38,7 +38,7 @@ signedInOptions(projectCommand.command('link'))
     const p = await named(ws, name);
     const link = { tenantId: p.tenantId, projectId: p.id, projectName: p.name };
     const path = writeLink(link);
-    print(opts, { ...link, path }, `Linked to ${p.name} in ${path}`);
+    print(opts, { ...link, path }, `Linked to ${p.name}, in tenant ${ws.tenantName(p.tenantId)}: ${path} ${ws.where}`);
   }, { ignoreLink: true }));
 
 signedInOptions(projectCommand.command('check'))
