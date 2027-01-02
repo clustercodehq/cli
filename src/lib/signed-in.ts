@@ -8,12 +8,11 @@ export interface SignedInOptions extends ConnectOptions {
   json?: boolean;
 }
 
-/** The options every signed-in command takes. */
-export function signedInOptions(command: Command): Command {
-  return command
-    .option('--account <email>', 'Use this saved account')
-    .option('--tenant <name>', 'Work in this tenant')
-    .option('--json', 'Output raw JSON');
+/** The options a signed-in command takes. `tenant: false` is for one that cannot tell tenants apart. */
+export function signedInOptions(command: Command, { tenant = true } = {}): Command {
+  command.option('--account <email>', 'Use this saved account');
+  if (tenant) command.option('--tenant <name>', 'Work in this tenant');
+  return command.option('--json', 'Output raw JSON');
 }
 
 /** Says what went wrong on stderr, so that `--json` on stdout stays parseable. */

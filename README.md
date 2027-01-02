@@ -95,7 +95,8 @@ clustercode connect --doctor
 ### Working in ClusterCode from the terminal
 
 Once signed in, these do what the console does, without opening it. Each takes
-`--json` (but for signing in and out), `--account <email>` and `--tenant <name>`, and exits non-zero when it
+`--json` (but for signing in and out), `--account <email>` and, except for
+`task list`, `--tenant <name>`, and exits non-zero when it
 did not do what it was asked.
 
 | Command | Does |

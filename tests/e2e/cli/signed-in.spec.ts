@@ -254,10 +254,11 @@ describe('task', () => {
   });
 
   it('leads to the task that asks when it is one further down', async () => {
-    routes[`GET /api/tasks/${TASK}`] = { execution: execution('running'), pendingQuestion: null };
+    // Over its own turn: a subagent of it can still ask.
+    routes[`GET /api/tasks/${TASK}`] = { execution: execution('idle'), pendingQuestion: null };
     routes['GET /api/board'] = { cards: [{ key: `task:${TASK}`, name: 'parent', column: 'needs_you', state: 'needs_you', line: null, number: null, project: null, ask: { who: 'Its subagent “db” asks', question: 'Drop the table?', url: `/api/tasks/${R}/answer` } }] };
     const list = await cli(['task', 'list', '--needs-you']);
-    assert.match(list.out, new RegExp(`Drop the table\\?\\s+task:${R}$`, 'm'));
+    assert.match(list.out, new RegExp(`Drop the table\\? \\(answer as task:${R}\\)\\s+task:${TASK}$`, 'm'));
     assert.match((await cli(['task', 'show', TASK])).out, new RegExp(`Needs you[^]*answer it as task:${R}`));
     const { code, err } = await cli(['task', 'answer', TASK, 'yes']);
     assert.equal(code, 1);
@@ -306,6 +307,8 @@ describe('task', () => {
   it('stop ends it only as it was seen', async () => {
     routes[`GET /api/tasks/${TASK}`] = { execution: execution('running'), pendingQuestion: null };
     routes[`POST /api/tasks/${TASK}/cancel`] = { success: true };
+    // Ending one must not depend on the board.
+    routes['GET /api/board'] = () => ({ status: 500, body: {} });
     await cli(['task', 'stop', `task:${TASK}`]);
     assert.deepEqual(changes().map((s) => s.body), [{ expectedStatus: 'running' }]);
   });
@@ -368,8 +371,10 @@ describe('project link', () => {
     for (const before of ['{', JSON.stringify({ tenantId: T2, projectId: T2, projectName: 'old' })]) {
       link();
       writeFileSync(join(cwd, '.clustercode', 'project.json'), before);
-      const { code, err } = await cli(['project', 'link', 'app']);
+      const { code, out, err } = await cli(['project', 'link', 'app']);
       assert.equal(code, 0, err);
+      assert.match(out, /in tenant Team.*me@x\.io/);
+      assert.equal(JSON.parse(readFileSync(join(cwd, '.clustercode', 'project.json'), 'utf8')).tenantId, T1);
     }
   });
 
