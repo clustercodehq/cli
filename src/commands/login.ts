@@ -1,10 +1,10 @@
 import { Command } from 'commander';
 import * as clack from '@clack/prompts';
 import pc from 'picocolors';
+import { randomInt } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
-import { readCredentials, saveLogin } from '../lib/config.js';
-import { getOrchestratorUrl, getPortalUrl } from '../lib/config.js';
+import { getOrchestratorUrl, getPortalUrl, readCredentials, saveLogin, type Credentials } from '../lib/config.js';
 import { releaseStdin } from '../lib/tty.js';
 
 /** Escape HTML special characters to prevent XSS when interpolating user-controlled strings. */
@@ -136,9 +136,17 @@ export interface BrowserLoginOptions {
   openUrl?: (loginUrl: string) => Promise<void>;
   /** How long to wait for the callback. */
   timeoutMs?: number;
+  save?: SaveLogin;
 }
 
 const DEFAULT_LOGIN_TIMEOUT_MS = 3 * 60 * 1000;
+
+/** Where a finished login goes. The CLI's own by default; `accounts add` keeps it beside that one. */
+export type SaveLogin = (creds: Credentials) => { switchedAccount: boolean };
+
+function buildLoginUrl(callbackUrl: string): string {
+  return `${getPortalUrl()}/login?redirect_url=${encodeURIComponent(callbackUrl)}&cli=true`;
+}
 
 async function defaultOpenUrl(loginUrl: string): Promise<void> {
   clack.log.info(`Opening browser for authentication...\n  ${pc.dim(loginUrl)}`);
@@ -158,7 +166,7 @@ async function defaultOpenUrl(loginUrl: string): Promise<void> {
 export async function loginWithBrowser(
   options: BrowserLoginOptions = {},
 ): Promise<BrowserLoginResult> {
-  const portalUrl = getPortalUrl();
+  const save = options.save ?? saveLogin;
   const openUrl = options.openUrl ?? defaultOpenUrl;
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
 
@@ -209,7 +217,7 @@ export async function loginWithBrowser(
         }
 
         if (apiKey && email) {
-          const { switchedAccount } = saveLogin({
+          const { switchedAccount } = save({
             apiKey,
             email,
             createdAt: new Date().toISOString(),
@@ -250,7 +258,7 @@ export async function loginWithBrowser(
       }
 
       const callbackUrl = `http://127.0.0.1:${address.port}/callback`;
-      const loginUrl = `${portalUrl}/login?redirect_url=${encodeURIComponent(callbackUrl)}&cli=true`;
+      const loginUrl = buildLoginUrl(callbackUrl);
 
       // Arm the timeout BEFORE handing the URL over. Arming it afterwards left a
       // window either side of `await openUrl(...)`: a callback that landed first
@@ -260,7 +268,7 @@ export async function loginWithBrowser(
       // failure for a login that worked.
       timeout = setTimeout(() => {
         clack.log.error(`Authentication timed out after ${describeTimeout(timeoutMs)}.`);
-        clack.log.info(`Try again, or use ${pc.bold('clustercode login --no-browser')} to paste a token manually.`);
+        clack.log.info(`Try again, or use ${pc.bold('clustercode login --no-browser')} to sign in from another computer.`);
         done({ success: false });
       }, timeoutMs);
 
@@ -273,57 +281,99 @@ export async function loginWithBrowser(
   });
 }
 
-async function loginWithToken(): Promise<BrowserLoginResult> {
-  const token = await clack.text({
-    message: 'Paste your API token:',
-    placeholder: 'csk_live_...',
-    validate: (value = '') => {
-      if (!value.trim()) return 'Token is required';
-    },
-  });
-
-  if (clack.isCancel(token)) {
-    clack.cancel('Login cancelled.');
-    return { success: false };
+/**
+ * The login out of what the user pasted: the address the browser ended up at,
+ * which carries both halves, or a bare token.
+ */
+export function parsePastedLogin(text: string): { apiKey: string; email?: string } | { error: string } {
+  const pasted = text.trim();
+  if (!pasted) return { error: 'Nothing was pasted.' };
+  if (!/^https?:\/\//i.test(pasted)) {
+    return /\s/.test(pasted) ? { error: 'That is neither an address nor a token.' } : { apiKey: pasted };
   }
-
-  const email = await clack.text({
-    message: 'Email associated with this token:',
-    validate: (value = '') => {
-      if (!value.trim()) return 'Email is required';
-      if (!value.includes('@')) return 'Invalid email';
-    },
-  });
-
-  if (clack.isCancel(email)) {
-    clack.cancel('Login cancelled.');
-    return { success: false };
+  let params: URLSearchParams;
+  try {
+    params = new URL(pasted).searchParams;
+  } catch {
+    return { error: 'That address is not complete.' };
   }
+  const error = params.get('error');
+  if (error) return { error: error.replace(/_/g, ' ') };
+  const apiKey = params.get('api_key');
+  if (!apiKey) return { error: 'That address holds no login. Copy the one that starts with http://127.0.0.1 after you sign in.' };
+  return { apiKey, email: params.get('email') || undefined };
+}
 
-  // Validate token against orchestrator API
+/** What the orchestrator says about a token. Asks an address that needs one: /api/health answers anybody. */
+async function checkToken(apiKey: string): Promise<'valid' | 'refused' | 'unknown'> {
   const orchestratorUrl = getOrchestratorUrl().replace(/^ws/, 'http').replace(/\/ws\/worker$/, '');
   try {
-    const res = await fetch(`${orchestratorUrl}/api/health`, {
-      headers: { Authorization: `Bearer ${token.trim()}` },
+    const res = await fetch(`${orchestratorUrl}/api/tenants`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) {
-      clack.log.error('Token validation failed. Check that your token is correct.');
-      return { success: false };
-    }
+    if (res.ok) return 'valid';
+    return res.status === 401 || res.status === 403 ? 'refused' : 'unknown';
   } catch {
-    clack.log.warn('Could not validate token — orchestrator unreachable. Saving anyway.');
+    return 'unknown';
+  }
+}
+
+async function loginWithToken(save: SaveLogin = saveLogin): Promise<BrowserLoginResult> {
+  // Nothing listens there, and that is the point: the browser may be on another
+  // computer. It fails to open the page and keeps the login in its address bar.
+  const callbackUrl = `http://127.0.0.1:${randomInt(49152, 65536)}/callback`;
+  clack.log.info(
+    `Open this link in a browser on any computer and sign in:\n  ${pc.cyan(buildLoginUrl(callbackUrl))}\n` +
+    'The browser then says it cannot open a page at 127.0.0.1. That is expected: copy that page\'s whole address.',
+  );
+
+  // A password prompt: the address holds the login, and a terminal keeps what it shows.
+  const pasted = await clack.password({
+    message: 'Paste the address here:',
+    validate: (value = '') => {
+      const parsed = parsePastedLogin(value);
+      return 'error' in parsed ? parsed.error : undefined;
+    },
+  });
+  if (clack.isCancel(pasted)) return { success: false, error: 'Login cancelled.' };
+
+  const parsed = parsePastedLogin(pasted);
+  if ('error' in parsed) return { success: false, error: parsed.error };
+
+  let { email } = parsed;
+  if (!email) {
+    const typed = await clack.text({
+      message: 'Email associated with this token:',
+      validate: (value = '') => (value.includes('@') ? undefined : 'Invalid email'),
+    });
+    if (clack.isCancel(typed)) return { success: false, error: 'Login cancelled.' };
+    email = typed.trim();
   }
 
-  const { switchedAccount } = saveLogin({
-    apiKey: token.trim(),
-    email: email.trim(),
-    createdAt: new Date().toISOString(),
-  });
+  const verdict = await checkToken(parsed.apiKey);
+  if (verdict === 'refused') return { success: false, error: 'ClusterCode did not accept that login. Sign in again for a new one.' };
+  if (verdict === 'unknown') clack.log.warn('Could not check the login with ClusterCode. Saving it anyway.');
 
+  const { switchedAccount } = save({ apiKey: parsed.apiKey, email, createdAt: new Date().toISOString() });
   return { success: true, switchedAccount };
 }
 
-export async function runLogin(options: { noBrowser?: boolean }): Promise<void> {
+/** Signs somebody in, with this computer's browser or with a pasted address. */
+export async function signIn(options: { browser?: boolean; save?: SaveLogin }): Promise<BrowserLoginResult> {
+  if (options.browser === false || isHeadless()) {
+    if (options.browser !== false) clack.log.info('This computer has no browser to open.');
+    return loginWithToken(options.save);
+  }
+  const spinner = clack.spinner();
+  spinner.start('Waiting for browser authentication (3 min timeout)...');
+  const result = await loginWithBrowser({ save: options.save });
+  spinner.stop(result.success ? 'Authentication complete' : 'Authentication failed');
+  return result;
+}
+
+/** Returns whether somebody is signed in at the end. */
+export async function runLogin(options: { browser?: boolean }): Promise<boolean> {
   const existing = readCredentials();
   if (existing) {
     const action = await clack.select({
@@ -336,32 +386,14 @@ export async function runLogin(options: { noBrowser?: boolean }): Promise<void> 
 
     if (clack.isCancel(action) || action === 'keep') {
       clack.log.info(`Logged in as ${pc.bold(existing.email)}`);
-      return;
+      return true;
     }
   }
 
-  const useToken = options.noBrowser || isHeadless();
-
-  let result: BrowserLoginResult;
-
-  if (useToken) {
-    if (!options.noBrowser && isHeadless()) {
-      clack.log.info('Headless environment detected — using token-based login.');
-    }
-    clack.log.info(
-      `Generate a token at ${pc.cyan(getOrchestratorUrl().replace(/^ws/, 'http').replace(/\/ws\/worker$/, '') + '/settings/tokens')}`
-    );
-    result = await loginWithToken();
-  } else {
-    const spinner = clack.spinner();
-    spinner.start('Waiting for browser authentication (3 min timeout)...');
-    result = await loginWithBrowser();
-    spinner.stop(result.success ? 'Authentication complete' : 'Authentication failed');
-  }
-
+  const result = await signIn(options);
   if (!result.success) {
     clack.log.error(result.error || 'Login failed. Please try again.');
-    return;
+    return false;
   }
 
   const creds = readCredentials();
@@ -376,15 +408,20 @@ export async function runLogin(options: { noBrowser?: boolean }): Promise<void> 
       `  Run ${pc.bold('clustercode worker')} to pick a tenant and register again.`
     );
   }
+  return true;
 }
 
 export const loginCommand = new Command('login')
   .description('Authenticate with ClusterCode')
-  .option('--no-browser', 'Use token-based login (for headless environments)')
-  .action(async (options: { noBrowser?: boolean }) => {
+  .option('--no-browser', 'Sign in with a browser on another computer, and paste the result here')
+  // Commander turns `--no-browser` into `browser: false`; there is never a `noBrowser`.
+  .action(async (options: { browser: boolean }) => {
+    // First, not last: with no terminal a prompt never answers, and Node then
+    // ends here without an error.
+    process.exitCode = 1;
     try {
       clack.intro(pc.bold('ClusterCode Login'));
-      await runLogin(options);
+      if (await runLogin(options)) process.exitCode = 0;
       clack.outro('');
     } finally {
       releaseStdin();
