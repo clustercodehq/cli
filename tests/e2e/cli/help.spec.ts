@@ -32,6 +32,9 @@ describe('CLI', () => {
     // Anchored: "machine" also appears in the worker command's description.
     assert.match(output, /^\s+machine\b/m);
     assert.match(output, /^\s+plugin\b/m);
+    for (const name of ['accounts', 'whoami', 'project', 'task', 'workflow', 'schedule', 'api']) {
+      assert.match(output, new RegExp(`^\\s+${name}\\b`, 'm'), name);
+    }
   });
 
   it('--help does not show removed start command', () => {

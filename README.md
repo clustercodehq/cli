@@ -1,7 +1,7 @@
 # @clustercode/cli
 
-CLI to set up, authenticate, and run ClusterCode workers, and to install the
-ClusterCode plugin for Claude Code.
+CLI to set up, authenticate, and run ClusterCode workers, to work in ClusterCode
+from the terminal, and to install the ClusterCode plugin for Claude Code.
 
 ## Install
 
@@ -50,8 +50,10 @@ clustercode onboard
 
 ### `clustercode login`
 
-Authenticate with ClusterCode. Opens a browser for OAuth by default; use
-`--no-browser` to paste a token manually (SSH / headless).
+Authenticate with ClusterCode. Opens a browser by default. With `--no-browser`
+(and on a computer that has none, such as over SSH) it prints a link to open on
+any computer, and takes the address that browser ends up at. Exits non-zero when
+nobody signed in.
 
 ### `clustercode worker` (alias: `clustercode connect`)
 
@@ -87,6 +89,46 @@ the worker connects:
 ```bash
 clustercode connect --doctor
 ```
+
+`clustercode worker list` only lists your workers; it starts nothing.
+
+### Working in ClusterCode from the terminal
+
+Once signed in, these do what the console does, without opening it. Each takes
+`--json`, `--account <email>` and `--tenant <name>`, and exits non-zero when it
+did not do what it was asked.
+
+| Command | Does |
+|---|---|
+| `clustercode accounts` | Lists the saved accounts. `add` signs in another one, `remove <email>` forgets it |
+| `clustercode whoami` | Shows the account, its tenants and this repository's project |
+| `clustercode project list` / `create` / `link` / `check` | Projects. `link` saves which one a repository belongs to; `check` says whether a task could start |
+| `clustercode task list` | What needs you, works, waits, or ended in the last 24 hours |
+| `clustercode task show` / `start` / `message` / `answer` / `stop` | One task, also one of a workflow or a schedule |
+| `clustercode workflow list` / `show` / `create` / `update` / `run` / `tasks` | Workflows |
+| `clustercode schedule list` / `run` / `enable` / `disable` | Schedules |
+| `clustercode api <path>` | One request with your login, for what has no command yet |
+
+```bash
+clustercode accounts add
+clustercode project link my-app                  # in the repository
+clustercode workflow run deploy --input target=staging
+clustercode task list --needs-you
+clustercode task answer workflow:<id>/<id> ship
+```
+
+To change a workflow, edit what `show --json` prints and give it back. It is
+refused if somebody changed the workflow in between:
+
+```bash
+clustercode workflow show deploy --json > deploy.json
+clustercode workflow update deploy --file deploy.json --dry-run
+clustercode workflow update deploy --file deploy.json
+```
+
+**Which account.** `accounts add` keeps an account beside the worker's login and
+never replaces it. A linked repository uses the account that can see its project
+and refuses the others; elsewhere the newest login is used.
 
 ### `clustercode doctor`
 
