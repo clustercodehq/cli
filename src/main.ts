@@ -12,6 +12,12 @@ import { configCommand } from "./commands/config.js";
 import { statusCommand } from "./commands/status.js";
 import { machineCommand } from "./commands/machine.js";
 import { pluginCommand } from "./commands/plugin.js";
+import { accountsCommand, whoamiCommand } from "./commands/accounts.js";
+import { projectCommand } from "./commands/project.js";
+import { taskCommand } from "./commands/task.js";
+import { workflowCommand } from "./commands/workflow.js";
+import { scheduleCommand } from "./commands/schedule.js";
+import { apiCommand } from "./commands/api.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -33,5 +39,12 @@ program.addCommand(configCommand);
 program.addCommand(statusCommand);
 program.addCommand(machineCommand);
 program.addCommand(pluginCommand);
+program.addCommand(accountsCommand);
+program.addCommand(whoamiCommand);
+program.addCommand(projectCommand);
+program.addCommand(taskCommand);
+program.addCommand(workflowCommand);
+program.addCommand(scheduleCommand);
+program.addCommand(apiCommand);
 
 program.parse();

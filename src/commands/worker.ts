@@ -1,3 +1,4 @@
+import { print, signedIn, signedInOptions, table } from '../lib/signed-in.js';
 import { Command } from 'commander';
 import * as clack from '@clack/prompts';
 import pc from 'picocolors';
@@ -418,3 +419,11 @@ export const workerCommand = new Command('worker')
     clack.outro('Starting worker...');
     await startWorkerProcess(runtime, agent, opts.verbose);
   });
+
+// `worker` alone starts one here, so looking at them has a name of its own.
+signedInOptions(workerCommand.command('list'))
+  .description('List your workers, on this machine and elsewhere. Starts nothing')
+  .action(signedIn(async (ws, opts) => {
+    const workers = await ws.workers();
+    print(opts, workers, table(workers.map((w) => [w.name, w.id, w.status, ...(ws.mixed ? [ws.tenantName(w.tenantId)] : [])])));
+  }));
