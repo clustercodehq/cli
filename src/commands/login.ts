@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import * as clack from '@clack/prompts';
 import pc from 'picocolors';
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
 import { getOrchestratorUrl, getPortalUrl, readCredentials, saveLogin, type Credentials } from '../lib/config.js';
@@ -192,10 +192,13 @@ export async function loginWithBrowser(
       resolve(result);
     }
 
+    // Only the browser that was sent here knows this path. Anything else that
+    // finds the port could otherwise hand over a login of its own choosing.
+    const callbackPath = `/callback/${randomBytes(16).toString('hex')}`;
     const server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://localhost`);
 
-      if (url.pathname === '/callback') {
+      if (url.pathname === callbackPath) {
         const apiKey = url.searchParams.get('api_key');
         const email = url.searchParams.get('email');
         const error = url.searchParams.get('error');
@@ -257,7 +260,7 @@ export async function loginWithBrowser(
         return;
       }
 
-      const callbackUrl = `http://127.0.0.1:${address.port}/callback`;
+      const callbackUrl = `http://127.0.0.1:${address.port}${callbackPath}`;
       const loginUrl = buildLoginUrl(callbackUrl);
 
       // Arm the timeout BEFORE handing the URL over. Arming it afterwards left a
@@ -309,7 +312,7 @@ export function parsePastedLogin(text: string): { apiKey: string; email?: string
  * /api/health answers anybody. Only 401 is about the token; 403 is an account
  * that has something left to set up, and its login is good.
  */
-async function checkToken(apiKey: string): Promise<{ refused: boolean; message?: string }> {
+export async function checkToken(apiKey: string): Promise<{ refused: boolean; message?: string }> {
   const orchestratorUrl = getOrchestratorUrl().replace(/^ws/, 'http').replace(/\/ws\/worker$/, '');
   try {
     const res = await fetch(`${orchestratorUrl}/api/tenants`, {

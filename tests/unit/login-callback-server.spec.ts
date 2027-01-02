@@ -184,6 +184,25 @@ async function login(
 }
 
 describe('browser login callback server', () => {
+  it('takes a login only at the address it gave the browser', { timeout: TEST_TIMEOUT_MS }, async () => {
+    const statuses: number[] = [];
+    const result = await loginWithBrowser({
+      openUrl: async (loginUrl) => {
+        const callback = new URL(new URL(loginUrl).searchParams.get('redirect_url')!);
+        for (const path of ['/callback', '/callback/', `/callback/${'0'.repeat(32)}`]) {
+          const res = await fetch(`${callback.origin}${path}?api_key=somebody-elses&email=victim%40x.io`);
+          statuses.push(res.status);
+          await res.arrayBuffer();
+        }
+        assert.ok(!existsSync(credentialsPath()), 'nothing was saved for them');
+        await visitCallback(loginUrl, { api_key: 'csk_mine', email: 'me@test.io' });
+      },
+    });
+    assert.deepEqual(statuses, [404, 404, 404]);
+    assert.equal(result.success, true);
+    assert.equal(JSON.parse(readFileSync(credentialsPath(), 'utf8')).apiKey, 'csk_mine');
+  });
+
   it('serves the whole success page to the browser', { timeout: TEST_TIMEOUT_MS }, async () => {
     const { result, visit } = await login({ api_key: 'csk_new_token', email: 'new@test.io' });
 
